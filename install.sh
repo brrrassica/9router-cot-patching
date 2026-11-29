@@ -4,7 +4,7 @@
 #   ./install.sh install     copy apply.mjs into the data volume, print the
 #                            entrypoint line you must add to compose
 #   ./install.sh status      is the patch live in the running container?
-#   ./install.sh restore     undo (removes script + reverts chunk from image)
+#   ./install.sh restore     undo (removes script; recreate the container to revert the chunk)
 #
 # Set ROUTER_DIR if your compose project is not at ./9router.
 
@@ -42,17 +42,19 @@ case "${1:-}" in
 
   status)
     docker inspect "$CONTAINER" >/dev/null 2>&1 || die "container $CONTAINER not found"
-    echo "image:       $(docker inspect "$CONTAINER" --format '{{.Config.Image}}')"
+    echo "image:       $(docker inspect "$CONTAINER" --format '{{.Config.Image}}' 2>/dev/null || echo '?')"
     echo "app version: $(docker exec "$CONTAINER" node -e 'console.log(require("/app/package.json").version)' 2>/dev/null || echo '?')"
     echo -n "latest cot-patch log: "
     boot_line=$(docker logs "$CONTAINER" 2>&1 | grep 'cot-patch' | tail -n 1 || true)
     if [ -n "$boot_line" ]; then echo "$boot_line"; else echo '(no cot-patch line - entrypoint not patched)'; fi
-    md5="$(docker exec "$CONTAINER" md5sum /app/.next/server/chunks/8895.js 2>/dev/null | cut -d' ' -f1)"
+    md5="$(docker exec "$CONTAINER" md5sum /app/.next/server/chunks/8895.js 2>/dev/null | cut -d' ' -f1 || true)"
     echo "chunk md5:   ${md5:-?}"
     if [ "$md5" = "$ORIG_MD5" ]; then
       echo "state:       UNPATCHED (chunk matches stock v0.5.116)"
     elif [ -n "$md5" ]; then
       echo "state:       PATCHED or image changed (not the stock md5)"
+    else
+      echo "state:       UNKNOWN (chunk not found)"
     fi
     ;;
 

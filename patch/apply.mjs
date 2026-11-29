@@ -16,30 +16,64 @@ const walk = (d, out = []) => {
   return out;
 };
 
+const writeAtomic = (f, contents) => {
+  const tmp = `${f}.cotpatch-tmp`;
+  // Clear a temp file left behind by a boot interrupted mid-write.
+  try {
+    fs.unlinkSync(tmp);
+  } catch {
+    // Nothing to clean up; any real problem surfaces in the write below.
+  }
+  try {
+    fs.writeFileSync(tmp, contents);
+    fs.renameSync(tmp, f);
+  } catch (e) {
+    try {
+      fs.unlinkSync(tmp);
+    } catch {
+      // Keep the original write/rename error.
+    }
+    throw e;
+  }
+};
+
 let patched = 0,
   already = 0,
-  ambiguous = 0;
+  ambiguous = 0,
+  failed = 0;
 
 try {
   for (const f of walk(ROOT)) {
-    const s = fs.readFileSync(f, "utf8");
-    const hasPatched = s.includes(PATCHED);
-    if (!s.includes(ORIG)) {
-      if (hasPatched) already++;
-      continue;
+    try {
+      const s = fs.readFileSync(f, "utf8");
+      const hasPatched = s.includes(PATCHED);
+      if (!s.includes(ORIG)) {
+        if (hasPatched) already++;
+        continue;
+      }
+      const n = s.split(ORIG).length - 1;
+      if (n !== 1) {
+        console.warn(`[cot-patch] ${f}: ${n} occurrences of ORIG, skipping (ambiguous)`);
+        ambiguous++;
+        continue;
+      }
+      writeAtomic(f, s.replace(ORIG, PATCHED));
+      console.log(`[cot-patch] patched ${f}`);
+      patched++;
+    } catch (e) {
+      failed++;
+      console.warn(
+        `[cot-patch] ERROR: ${f}: ${e && e.message ? e.message : e} ` +
+          `(progress: ${patched} patched, ${already} already, ${ambiguous} ambiguous, ${failed} failed)`
+      );
     }
-    const n = s.split(ORIG).length - 1;
-    if (n !== 1) {
-      console.warn(`[cot-patch] ${f}: ${n} occurrences of ORIG, skipping (ambiguous)`);
-      ambiguous++;
-      continue;
-    }
-    fs.writeFileSync(f, s.replace(ORIG, PATCHED));
-    console.log(`[cot-patch] patched ${f}`);
-    patched++;
   }
 
-  if (patched === 0 && already === 0 && ambiguous === 0) {
+  if (failed > 0) {
+    console.warn(
+      `[cot-patch] WARNING: done with ${failed} failed file(s): ${patched} patched, ${already} already patched, ${ambiguous} ambiguous (skipped). CoT lifting may be OFF for failed files.`
+    );
+  } else if (patched === 0 && already === 0 && ambiguous === 0) {
     // Fail-open: image upgraded and the chunk changed. Router still boots.
     console.warn(
       `[cot-patch] WARNING: gate not found. Expected md5 ${KNOWN_MD5}. CoT lifting is OFF.`

@@ -5,13 +5,23 @@
 # Usage:
 #   BASE=http://127.0.0.1:20128 KEY=sk-... MODEL=amr-link/your-model ./verify-cot.sh
 #
-# Exit codes: 0 = CoT visible, 1 = CoT missing (patch absent or not matched).
+# Exit codes: 0 = CoT visible, 1 = CoT missing or missing KEY/MODEL,
+#             2 = curl transport error or invalid MODEL, 3 = non-2xx HTTP response.
 
 set -uo pipefail
 
 BASE="${BASE:-http://127.0.0.1:20128}"
 : "${KEY:?set KEY to a 9router API key}"
 : "${MODEL:?set MODEL to a model on an openai-compatible-* connection}"
+
+# MODEL is interpolated into the JSON request body below. Reject characters
+# that would make the body malformed before blaming the server for a 4xx.
+case "$MODEL" in
+  *[\"\\]*|*[$'\001'-$'\037'$'\177']*)
+    echo "FAIL - MODEL contains characters that cannot be safely encoded in a JSON request (quotes, backslashes, or control characters)." >&2
+    exit 2
+    ;;
+esac
 
 tmp="$(mktemp)"
 trap 'rm -f "$tmp"' EXIT
@@ -47,16 +57,22 @@ elif [ "$http_status" -lt 200 ] || [ "$http_status" -ge 300 ]; then
   exit 3
 fi
 
-n=$(grep -c reasoning_content "$tmp" || true)
-echo "   reasoning_content deltas: $n"
+reason_value='"reasoning_content"[[:space:]]*:[[:space:]]*"[^"]+"'
+n=$(grep -oE "$reason_value" "$tmp" | wc -l | tr -d '[:space:]')
+null_n=$(grep -oE '"reasoning_content"[[:space:]]*:[[:space:]]*null' "$tmp" | wc -l | tr -d '[:space:]')
+empty_n=$(grep -oE '"reasoning_content"[[:space:]]*:[[:space:]]*""' "$tmp" | wc -l | tr -d '[:space:]')
+echo "   reasoning_content string deltas: $n"
+if [ "$((null_n + empty_n))" -gt 0 ]; then
+  echo "   ignored null/empty reasoning_content occurrences: $((null_n + empty_n))"
+fi
 
 if [ "$n" -gt 0 ]; then
-  echo "   first delta:"
-  tr -d '\r' < "$tmp" | grep '^data:' | grep reasoning_content | head -1 | cut -c1-200 | sed 's/^/     /'
+  echo "   first value-bearing delta:"
+  tr -d '\r' < "$tmp" | grep '^data:' | grep -oE "$reason_value" | head -1 | cut -c1-200 | sed 's/^/     /'
   echo "PASS - CoT is reaching the client."
   exit 0
 fi
 
-echo "FAIL - no reasoning_content in a successful (2xx) streamed response. Is the boot patch applied?"
+echo "FAIL - no non-empty reasoning_content value in a successful (2xx) streamed response. Is the boot patch applied?"
 echo "       docker logs 9router | grep cot-patch"
 exit 1

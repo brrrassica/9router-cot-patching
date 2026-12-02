@@ -58,9 +58,11 @@ elif [ "$http_status" -lt 200 ] || [ "$http_status" -ge 300 ]; then
 fi
 
 reason_value='"reasoning_content"[[:space:]]*:[[:space:]]*"[^"]+"'
-n=$(grep -oE "$reason_value" "$tmp" | wc -l | tr -d '[:space:]')
-null_n=$(grep -oE '"reasoning_content"[[:space:]]*:[[:space:]]*null' "$tmp" | wc -l | tr -d '[:space:]')
-empty_n=$(grep -oE '"reasoning_content"[[:space:]]*:[[:space:]]*""' "$tmp" | wc -l | tr -d '[:space:]')
+# Count only over SSE data lines (same filter as the display sample below), so a
+# field name appearing elsewhere in the body cannot fake a PASS.
+n=$(tr -d '\r' < "$tmp" | grep '^data:' | grep -oE "$reason_value" | wc -l | tr -d '[:space:]')
+null_n=$(tr -d '\r' < "$tmp" | grep '^data:' | grep -oE '"reasoning_content"[[:space:]]*:[[:space:]]*null' | wc -l | tr -d '[:space:]')
+empty_n=$(tr -d '\r' < "$tmp" | grep '^data:' | grep -oE '"reasoning_content"[[:space:]]*:[[:space:]]*""' | wc -l | tr -d '[:space:]')
 echo "   reasoning_content string deltas: $n"
 if [ "$((null_n + empty_n))" -gt 0 ]; then
   echo "   ignored null/empty reasoning_content occurrences: $((null_n + empty_n))"

@@ -45,8 +45,12 @@ case "${1:-}" in
     echo "image:       $(docker inspect "$CONTAINER" --format '{{.Config.Image}}' 2>/dev/null || echo '?')"
     echo "app version: $(docker exec "$CONTAINER" node -e 'console.log(require("/app/package.json").version)' 2>/dev/null || echo '?')"
     echo -n "latest cot-patch log: "
-    boot_line=$(docker logs "$CONTAINER" 2>&1 | grep 'cot-patch' | tail -n 1 || true)
-    if [ -n "$boot_line" ]; then echo "$boot_line"; else echo '(no cot-patch line - entrypoint not patched)'; fi
+    if ! log_out=$(docker logs "$CONTAINER" 2>&1); then
+      echo '(could not read container logs - check docker)'
+    else
+      boot_line=$(printf '%s\n' "$log_out" | grep 'cot-patch' | tail -n 1 || true)
+      if [ -n "$boot_line" ]; then echo "$boot_line"; else echo '(no cot-patch line - entrypoint not patched)'; fi
+    fi
     md5="$(docker exec "$CONTAINER" md5sum /app/.next/server/chunks/8895.js 2>/dev/null | cut -d' ' -f1 || true)"
     echo "chunk md5:   ${md5:-?}"
     if [ "$md5" = "$ORIG_MD5" ]; then

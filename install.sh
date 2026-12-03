@@ -45,20 +45,30 @@ case "${1:-}" in
     echo "image:       $(docker inspect "$CONTAINER" --format '{{.Config.Image}}' 2>/dev/null || echo '?')"
     echo "app version: $(docker exec "$CONTAINER" node -e 'console.log(require("/app/package.json").version)' 2>/dev/null || echo '?')"
     echo -n "latest cot-patch log: "
-    if ! log_out=$(docker logs "$CONTAINER" 2>&1); then
+    if ! log_out=$(docker logs --tail 500 "$CONTAINER" 2>&1); then
       echo '(could not read container logs - check docker)'
     else
       boot_line=$(printf '%s\n' "$log_out" | grep 'cot-patch' | tail -n 1 || true)
       if [ -n "$boot_line" ]; then echo "$boot_line"; else echo '(no cot-patch line - entrypoint not patched)'; fi
     fi
-    md5="$(docker exec "$CONTAINER" md5sum /app/.next/server/chunks/8895.js 2>/dev/null | cut -d' ' -f1 || true)"
+    # Locate the chunk that actually contains the gate (version-agnostic, same
+    # approach as patch/apply.mjs): the fixed substring below appears in both
+    # the stock and patched forms of the gate expression.
+    gate="$(docker exec "$CONTAINER" sh -c "grep -rlF 'xq[s]?.quirks?.reasoningAliasFields' /app/.next/server 2>/dev/null | head -n 1" || true)"
+    md5=""
+    if [ -n "$gate" ]; then
+      md5="$(docker exec "$CONTAINER" md5sum "$gate" 2>/dev/null | cut -d' ' -f1 || true)"
+    fi
+    echo "gate chunk:  ${gate:-?}"
     echo "chunk md5:   ${md5:-?}"
-    if [ "$md5" = "$ORIG_MD5" ]; then
-      echo "state:       UNPATCHED (chunk matches stock v0.5.116)"
+    if [ -z "$gate" ]; then
+      echo "state:       UNKNOWN (gate chunk not found)"
+    elif [ "$md5" = "$ORIG_MD5" ]; then
+      echo "state:       UNPATCHED (gate chunk matches stock v0.5.116)"
     elif [ -n "$md5" ]; then
       echo "state:       PATCHED or image changed (not the stock md5)"
     else
-      echo "state:       UNKNOWN (chunk not found)"
+      echo "state:       UNKNOWN (gate chunk found, md5 unavailable)"
     fi
     ;;
 

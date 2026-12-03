@@ -8,7 +8,18 @@ const PATCHED =
 const KNOWN_MD5 = "2f02c3c8d1258bf00647fd0abc0ff279"; // v0.5.116 original
 
 const walk = (d, out = []) => {
-  for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+  // One unreadable directory must not abort the whole sweep; skip it and keep
+  // going so the per-file error handling below still sees the rest.
+  let entries;
+  try {
+    entries = fs.readdirSync(d, { withFileTypes: true });
+  } catch (e) {
+    console.warn(
+      `[cot-patch] WARNING: cannot read directory ${d}: ${e && e.message ? e.message : e}`
+    );
+    return out;
+  }
+  for (const e of entries) {
     const p = path.join(d, e.name);
     if (e.isDirectory()) walk(p, out);
     else if (p.endsWith(".js")) out.push(p);
@@ -18,6 +29,9 @@ const walk = (d, out = []) => {
 
 const writeAtomic = (f, contents) => {
   const tmp = `${f}.cotpatch-tmp`;
+  // The rename replaces the original inode, so carry its mode over explicitly
+  // instead of letting the temp file get the process-default 0666 & ~umask.
+  const mode = fs.statSync(f).mode & 0o7777;
   // Clear a temp file left behind by a boot interrupted mid-write.
   try {
     fs.unlinkSync(tmp);
@@ -26,6 +40,7 @@ const writeAtomic = (f, contents) => {
   }
   try {
     fs.writeFileSync(tmp, contents);
+    fs.chmodSync(tmp, mode);
     fs.renameSync(tmp, f);
   } catch (e) {
     try {
@@ -88,4 +103,9 @@ try {
 } catch (e) {
   // Never block boot on a patch failure.
   console.warn(`[cot-patch] ERROR: ${e && e.message ? e.message : e}`);
+  // Report whatever progress was made before the abort, so an operator can
+  // tell whether lifting is off rather than seeing a lone ERROR line.
+  console.warn(
+    `[cot-patch] progress before abort: ${patched} patched, ${already} already, ${ambiguous} ambiguous, ${failed} failed. CoT lifting may be OFF.`
+  );
 }

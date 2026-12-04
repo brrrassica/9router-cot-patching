@@ -6,7 +6,8 @@
 #   ./install.sh status      is the patch live in the running container?
 #   ./install.sh restore     undo (removes script; recreate the container to revert the chunk)
 #
-# Set ROUTER_DIR if your compose project is not at ./9router.
+# ROUTER_DIR defaults to the current directory ($PWD); set it if your
+# compose project lives elsewhere.
 
 set -euo pipefail
 

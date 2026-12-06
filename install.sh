@@ -52,24 +52,39 @@ case "${1:-}" in
       boot_line=$(printf '%s\n' "$log_out" | grep 'cot-patch' | tail -n 1 || true)
       if [ -n "$boot_line" ]; then echo "$boot_line"; else echo '(no cot-patch line - entrypoint not patched)'; fi
     fi
-    # Locate the chunk that actually contains the gate (version-agnostic, same
-    # approach as patch/apply.mjs): the fixed substring below appears in both
-    # the stock and patched forms of the gate expression.
-    gate="$(docker exec "$CONTAINER" sh -c "grep -rlF 'xq[s]?.quirks?.reasoningAliasFields' /app/.next/server 2>/dev/null | head -n 1" || true)"
-    md5=""
-    if [ -n "$gate" ]; then
-      md5="$(docker exec "$CONTAINER" md5sum "$gate" 2>/dev/null | cut -d' ' -f1 || true)"
-    fi
-    echo "gate chunk:  ${gate:-?}"
-    echo "chunk md5:   ${md5:-?}"
-    if [ -z "$gate" ]; then
+    # Locate the chunk(s) that actually contain the gate (version-agnostic, same
+    # approach as patch/apply.mjs, which only walks .js files): the fixed
+    # substring below appears in both the stock and patched forms of the gate
+    # expression. Report every match so a mixed state is visible instead of
+    # judging the whole container from one arbitrary file.
+    gates="$(docker exec "$CONTAINER" sh -c "grep -rlF 'xq[s]?.quirks?.reasoningAliasFields' /app/.next/server 2>/dev/null | grep '\.js$'" || true)"
+    unpatched=0; patched=0; unreadable=0
+    if [ -z "$gates" ]; then
+      echo "gate chunk:  ?"
+      echo "chunk md5:   ?"
       echo "state:       UNKNOWN (gate chunk not found)"
-    elif [ "$md5" = "$ORIG_MD5" ]; then
-      echo "state:       UNPATCHED (gate chunk matches stock v0.5.116)"
-    elif [ -n "$md5" ]; then
-      echo "state:       PATCHED or image changed (not the stock md5)"
     else
-      echo "state:       UNKNOWN (gate chunk found, md5 unavailable)"
+      for gate in $gates; do
+        md5="$(docker exec "$CONTAINER" md5sum "$gate" 2>/dev/null | cut -d' ' -f1 || true)"
+        echo "gate chunk:  $gate"
+        echo "chunk md5:   ${md5:-?}"
+        if [ "$md5" = "$ORIG_MD5" ]; then
+          unpatched=$((unpatched + 1))
+        elif [ -n "$md5" ]; then
+          patched=$((patched + 1))
+        else
+          unreadable=$((unreadable + 1))
+        fi
+      done
+      if [ "$unpatched" -gt 0 ] && [ "$patched" -eq 0 ] && [ "$unreadable" -eq 0 ]; then
+        echo "state:       UNPATCHED (gate chunk matches stock v0.5.116)"
+      elif [ "$patched" -gt 0 ] && [ "$unpatched" -eq 0 ] && [ "$unreadable" -eq 0 ]; then
+        echo "state:       PATCHED or image changed (not the stock md5)"
+      elif [ "$patched" -eq 0 ] && [ "$unpatched" -eq 0 ]; then
+        echo "state:       UNKNOWN (gate chunk found, md5 unavailable)"
+      else
+        echo "state:       MIXED (${unpatched} unpatched, ${patched} patched/changed, ${unreadable} md5 unavailable)"
+      fi
     fi
     ;;
 

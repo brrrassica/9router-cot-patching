@@ -11,8 +11,11 @@
 set -uo pipefail
 
 BASE="${BASE:-http://127.0.0.1:20128}"
-: "${KEY:?set KEY to a 9router API key}"
-: "${MODEL:?set MODEL to a model on an openai-compatible-* connection}"
+# Explicit guards rather than `: "${KEY:?...}"` expansions: under `set -u` a
+# failing `:?` aborts with status 127, but the contract documented in the header
+# above (and relied on by callers) is exit 1 for missing KEY/MODEL.
+[ -n "${KEY:-}" ] || { echo "FAIL - KEY not set (set KEY to a 9router API key)" >&2; exit 1; }
+[ -n "${MODEL:-}" ] || { echo "FAIL - MODEL not set (set MODEL to a model on an openai-compatible-* connection)" >&2; exit 1; }
 
 # MODEL is interpolated into the JSON request body below. Reject characters
 # that would make the body malformed before blaming the server for a 4xx.

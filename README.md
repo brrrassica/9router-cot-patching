@@ -3,7 +3,7 @@
 Makes **streaming chain-of-thought** reach the client for custom
 `openai-compatible-*` connections in [9Router](https://github.com/decolua/9router).
 
-A ~1500-byte, idempotent, fail-open boot script plus a one-line entrypoint change.
+A ~3.7 KB, idempotent, fail-open boot script plus a one-line entrypoint change.
 No fork, no rebuild, no image hacking.
 
 Verified against `decolua/9router:latest` = app **v0.5.116**.

@@ -42,6 +42,8 @@ case "${1:-}" in
     ;;
 
   status)
+    command -v docker >/dev/null 2>&1 || die "docker CLI not found - is docker installed and on PATH?"
+    docker info >/dev/null 2>&1 || die "cannot reach the docker daemon - is it running?"
     docker inspect "$CONTAINER" >/dev/null 2>&1 || die "container $CONTAINER not found"
     echo "image:       $(docker inspect "$CONTAINER" --format '{{.Config.Image}}' 2>/dev/null || echo '?')"
     echo "app version: $(docker exec "$CONTAINER" node -e 'console.log(require("/app/package.json").version)' 2>/dev/null || echo '?')"

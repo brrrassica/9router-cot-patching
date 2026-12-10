@@ -45,6 +45,8 @@ case "${1:-}" in
     command -v docker >/dev/null 2>&1 || die "docker CLI not found - is docker installed and on PATH?"
     docker info >/dev/null 2>&1 || die "cannot reach the docker daemon - is it running?"
     docker inspect "$CONTAINER" >/dev/null 2>&1 || die "container $CONTAINER not found"
+    [ "$(docker inspect "$CONTAINER" --format '{{.State.Running}}' 2>/dev/null)" = "true" ] \
+      || die "container $CONTAINER is not running - start it first (docker compose up -d $CONTAINER)"
     echo "image:       $(docker inspect "$CONTAINER" --format '{{.Config.Image}}' 2>/dev/null || echo '?')"
     echo "app version: $(docker exec "$CONTAINER" node -e 'console.log(require("/app/package.json").version)' 2>/dev/null || echo '?')"
     echo -n "latest cot-patch log: "
@@ -52,7 +54,7 @@ case "${1:-}" in
       echo '(could not read container logs - check docker)'
     else
       boot_line=$(printf '%s\n' "$log_out" | grep 'cot-patch' | tail -n 1 || true)
-      if [ -n "$boot_line" ]; then echo "$boot_line"; else echo '(no cot-patch line - entrypoint not patched)'; fi
+      if [ -n "$boot_line" ]; then echo "$boot_line"; else echo '(no cot-patch line in last 500 log lines - it may have scrolled; check: docker logs '"$CONTAINER"' | grep cot-patch)'; fi
     fi
     # Locate the chunk(s) that actually contain the gate (version-agnostic, same
     # approach as patch/apply.mjs, which only walks .js files): the fixed
@@ -91,10 +93,15 @@ case "${1:-}" in
     ;;
 
   restore)
-    docker exec "$CONTAINER" rm -f /app/data/patch/apply.mjs 2>/dev/null || true
+    if docker exec "$CONTAINER" rm -f /app/data/patch/apply.mjs 2>/dev/null; then
+      echo "removed patch script."
+    else
+      echo "warning: could not remove the in-container copy /app/data/patch/apply.mjs (is $CONTAINER running?)" >&2
+      echo "the patch will re-apply on the next start unless it is removed." >&2
+      echo "start the container and re-run: $0 restore" >&2
+    fi
     rm -f "$PATCH_DIR/apply.mjs" 2>/dev/null || true
     rmdir "$PATCH_DIR" 2>/dev/null || true
-    echo "removed patch script."
     echo "Restore the previous entrypoint line in compose, then:"
     echo "  docker compose up -d --force-recreate $CONTAINER"
     echo "(restart alone is not enough - the writable layer keeps the patched chunk)"

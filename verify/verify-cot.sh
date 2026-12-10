@@ -17,11 +17,13 @@ BASE="${BASE:-http://127.0.0.1:20128}"
 [ -n "${KEY:-}" ] || { echo "FAIL - KEY not set (set KEY to a 9router API key)" >&2; exit 1; }
 [ -n "${MODEL:-}" ] || { echo "FAIL - MODEL not set (set MODEL to a model on an openai-compatible-* connection)" >&2; exit 1; }
 
-# MODEL is interpolated into the JSON request body below. Reject characters
-# that would make the body malformed before blaming the server for a 4xx.
+# MODEL is interpolated into a double-quoted shell argument below, so shell
+# metacharacters would be interpreted while building the body, and then into
+# the JSON request body itself. Reject characters that would make either step
+# unsafe or malformed before blaming the server for a 4xx.
 case "$MODEL" in
-  *[\"\\]*|*[$'\001'-$'\037'$'\177']*)
-    echo "FAIL - MODEL contains characters that cannot be safely encoded in a JSON request (quotes, backslashes, or control characters)." >&2
+  *[\"\\]*|*[\$\`]*|*[$'\001'-$'\037'$'\177']*)
+    echo "FAIL - MODEL contains characters that cannot be safely encoded in a JSON request (quotes, backslashes, dollar signs, backticks, or control characters)." >&2
     exit 2
     ;;
 esac

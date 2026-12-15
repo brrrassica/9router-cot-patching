@@ -11,6 +11,7 @@
 set -uo pipefail
 
 BASE="${BASE:-http://127.0.0.1:20128}"
+CONTAINER="${CONTAINER:-9router}"
 # Explicit guards rather than `: "${KEY:?...}"` expansions: under `set -u` a
 # failing `:?` aborts with status 127, but the contract documented in the header
 # above (and relied on by callers) is exit 1 for missing KEY/MODEL.
@@ -91,5 +92,5 @@ if [ "$n" -gt 0 ]; then
 fi
 
 echo "FAIL - no non-empty reasoning_content value in a successful (2xx) streamed response. Is the boot patch applied?"
-echo "       docker logs 9router | grep cot-patch"
+echo "       docker logs $CONTAINER | grep cot-patch"
 exit 1

@@ -61,14 +61,26 @@ case "${1:-}" in
     # substring below appears in both the stock and patched forms of the gate
     # expression. Report every match so a mixed state is visible instead of
     # judging the whole container from one arbitrary file.
-    gates="$(docker exec "$CONTAINER" sh -c "grep -rlF 'xq[s]?.quirks?.reasoningAliasFields' /app/.next/server 2>/dev/null | grep '\.js$'" || true)"
+    gate_probe_failed=0
+    # `; :` makes the remote shell succeed whenever it actually runs, so a
+    # non-zero docker exec status means the probe itself failed rather than
+    # grep simply finding no gate chunk.
+    if ! gates="$(docker exec "$CONTAINER" sh -c "grep -rlF 'xq[s]?.quirks?.reasoningAliasFields' /app/.next/server 2>/dev/null | grep '\.js$'; :" 2>/dev/null)"; then
+      gate_probe_failed=1
+      gates=""
+    fi
     unpatched=0; patched=0; unreadable=0
-    if [ -z "$gates" ]; then
+    if [ "$gate_probe_failed" -eq 1 ]; then
+      echo "gate chunk:  ?"
+      echo "chunk md5:   ?"
+      echo "state:       UNKNOWN (gate probe failed - check docker exec)"
+    elif [ -z "$gates" ]; then
       echo "gate chunk:  ?"
       echo "chunk md5:   ?"
       echo "state:       UNKNOWN (gate chunk not found)"
     else
-      for gate in $gates; do
+      while IFS= read -r gate; do
+        [ -n "$gate" ] || continue
         md5="$(docker exec "$CONTAINER" md5sum "$gate" 2>/dev/null | cut -d' ' -f1 || true)"
         echo "gate chunk:  $gate"
         echo "chunk md5:   ${md5:-?}"
@@ -79,7 +91,7 @@ case "${1:-}" in
         else
           unreadable=$((unreadable + 1))
         fi
-      done
+      done <<< "$gates"
       if [ "$unpatched" -gt 0 ] && [ "$patched" -eq 0 ] && [ "$unreadable" -eq 0 ]; then
         echo "state:       UNPATCHED (gate chunk matches stock v0.5.116)"
       elif [ "$patched" -gt 0 ] && [ "$unpatched" -eq 0 ] && [ "$unreadable" -eq 0 ]; then

@@ -5,7 +5,7 @@
 # Usage:
 #   BASE=http://127.0.0.1:20128 KEY=sk-... MODEL=amr-link/your-model ./verify-cot.sh
 #
-# Exit codes: 0 = CoT visible, 1 = CoT missing or missing KEY/MODEL,
+# Exit codes: 0 = CoT visible, 1 = CoT missing, missing KEY/MODEL, or invalid KEY,
 #             2 = curl transport error or invalid MODEL, 3 = non-2xx HTTP response.
 
 set -uo pipefail
@@ -16,6 +16,16 @@ BASE="${BASE:-http://127.0.0.1:20128}"
 # above (and relied on by callers) is exit 1 for missing KEY/MODEL.
 [ -n "${KEY:-}" ] || { echo "FAIL - KEY not set (set KEY to a 9router API key)" >&2; exit 1; }
 [ -n "${MODEL:-}" ] || { echo "FAIL - MODEL not set (set MODEL to a model on an openai-compatible-* connection)" >&2; exit 1; }
+
+# KEY is sent as an HTTP header, where control characters (including CR/LF
+# from a CRLF-pasted key) can truncate or inject headers. Reject them up front
+# under the documented exit-1 contract for an unusable KEY.
+case "$KEY" in
+  *[$'\001'-$'\037'$'\177']*)
+    echo "FAIL - KEY contains characters that cannot be used in an HTTP header (control characters)." >&2
+    exit 1
+    ;;
+esac
 
 # MODEL is interpolated into a double-quoted shell argument below, so shell
 # metacharacters would be interpreted while building the body, and then into

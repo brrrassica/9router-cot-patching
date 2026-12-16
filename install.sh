@@ -14,7 +14,7 @@ set -euo pipefail
 ROUTER_DIR="${ROUTER_DIR:-$PWD}"
 PATCH_DIR="$ROUTER_DIR/data/patch"
 CONTAINER="${CONTAINER:-9router}"
-ORIG_MD5="2f02c3c8d1258bf00647fd0abc0ff279"
+ORIG_MD5="2ffb857eab3fbf598ce1194a1c72e803"   # stock v0.6.3 chunk 8895.js
 
 die() { echo "error: $*" >&2; exit 1; }
 
@@ -30,6 +30,12 @@ case "${1:-}" in
     mkdir -p "$PATCH_DIR"
     cp "$(dirname "$0")/patch/apply.mjs" "$PATCH_DIR/apply.mjs"
     echo "installed $PATCH_DIR/apply.mjs"
+    # Optional companion: strips non-standard "rtN.N." reasoning prefixes
+    # (Subquadratic). apply.mjs auto-loads it only if it sits next to it.
+    if [ -f "$(dirname "$0")/patch/apply-subq-reasoning.mjs" ]; then
+      cp "$(dirname "$0")/patch/apply-subq-reasoning.mjs" "$PATCH_DIR/apply-subq-reasoning.mjs"
+      echo "installed $PATCH_DIR/apply-subq-reasoning.mjs (optional companion)"
+    fi
     echo
     echo "Now set this entrypoint in your compose service, then recreate:"
     echo
@@ -39,6 +45,10 @@ case "${1:-}" in
     echo
     echo "NOTE: 'docker compose restart' will NOT revert a patch (the container's"
     echo "writable layer persists). Always use --force-recreate to toggle it."
+    echo
+    echo "Host-specific extras are NOT installed by this script. See patch/extras/"
+    echo "(e.g. apply-odai.mjs, an OpenDesign.ai 'odai' provider patch); invoke them"
+    echo "from your own entrypoint line: node /app/data/patch/apply-odai.mjs"
     ;;
 
   status)
@@ -65,7 +75,7 @@ case "${1:-}" in
     # `; :` makes the remote shell succeed whenever it actually runs, so a
     # non-zero docker exec status means the probe itself failed rather than
     # grep simply finding no gate chunk.
-    if ! gates="$(docker exec "$CONTAINER" sh -c "grep -rlF 'xq[s]?.quirks?.reasoningAliasFields' /app/.next/server 2>/dev/null | grep '\.js$'; :" 2>/dev/null)"; then
+    if ! gates="$(docker exec "$CONTAINER" sh -c "grep -rlF '?.quirks?.reasoningAliasFields' /app/.next/server 2>/dev/null | grep '\.js$'; :" 2>/dev/null)"; then
       gate_probe_failed=1
       gates=""
     fi
@@ -93,7 +103,7 @@ case "${1:-}" in
         fi
       done <<< "$gates"
       if [ "$unpatched" -gt 0 ] && [ "$patched" -eq 0 ] && [ "$unreadable" -eq 0 ]; then
-        echo "state:       UNPATCHED (gate chunk matches stock v0.5.116)"
+        echo "state:       UNPATCHED (gate chunk matches stock v0.6.3 md5)"
       elif [ "$patched" -gt 0 ] && [ "$unpatched" -eq 0 ] && [ "$unreadable" -eq 0 ]; then
         echo "state:       PATCHED or image changed (not the stock md5)"
       elif [ "$patched" -eq 0 ] && [ "$unpatched" -eq 0 ]; then
@@ -105,14 +115,14 @@ case "${1:-}" in
     ;;
 
   restore)
-    if docker exec "$CONTAINER" rm -f /app/data/patch/apply.mjs 2>/dev/null; then
+    if docker exec "$CONTAINER" rm -f /app/data/patch/apply.mjs /app/data/patch/apply-subq-reasoning.mjs 2>/dev/null; then
       echo "removed patch script."
     else
       echo "warning: could not remove the in-container copy /app/data/patch/apply.mjs (is $CONTAINER running?)" >&2
       echo "the patch will re-apply on the next start unless it is removed." >&2
       echo "start the container and re-run: $0 restore" >&2
     fi
-    rm -f "$PATCH_DIR/apply.mjs" 2>/dev/null || true
+    rm -f "$PATCH_DIR/apply.mjs" "$PATCH_DIR/apply-subq-reasoning.mjs" 2>/dev/null || true
     rmdir "$PATCH_DIR" 2>/dev/null || true
     echo "Restore the previous entrypoint line in compose, then:"
     echo "  docker compose up -d --force-recreate $CONTAINER"

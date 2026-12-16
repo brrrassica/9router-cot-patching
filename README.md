@@ -3,10 +3,11 @@
 Makes **streaming chain-of-thought** reach the client for custom
 `openai-compatible-*` connections in [9Router](https://github.com/decolua/9router).
 
-A ~3.7 KB, idempotent, fail-open boot script plus a one-line entrypoint change.
+A ~4.5 KB, idempotent, fail-open boot script plus a one-line entrypoint change.
 No fork, no rebuild, no image hacking.
 
-Verified against `decolua/9router:latest` = app **v0.5.116**.
+Verified against `decolua/9router:0.6.3` = app **v0.6.3** (the gate expression is
+the same as in v0.5.116, only the minified identifiers moved).
 
 ---
 
@@ -64,7 +65,7 @@ quirks: {
 ```
 
 Custom connections are named `openai-compatible-<uuid>` at runtime and have no
-registry file. Confirmed in the v0.5.116 image:
+registry file. Confirmed in the v0.5.116 and v0.6.3 images:
 
 ```
 total providers: 101
@@ -104,10 +105,12 @@ loses it when `stream: true`. A very confusing pair of observations.
 One condition, widened so runtime-named compat providers qualify:
 
 ```diff
-- U = b===p && !!f.xq[s]?.quirks?.reasoningAliasFields
-+ U = b===p && (!!f.xq[s]?.quirks?.reasoningAliasFields
-+               || "string"==typeof s && s.startsWith("openai-compatible-"))
+- W = b===p && !!f.xq[t]?.quirks?.reasoningAliasFields
++ W = b===p && (!!f.xq[t]?.quirks?.reasoningAliasFields
++               || "string"==typeof t && t.startsWith("openai-compatible-"))
 ```
+
+(v0.6.3 minified names shown; v0.5.116 used `U` / `s` for the same two locals.)
 
 Read as uncompiled source (`open-sse/utils/stream.js:106`):
 
@@ -118,12 +121,14 @@ const liftAliases =
    (typeof provider === "string" && provider.startsWith("openai-compatible-")));
 ```
 
-Applied to the built server bundle. In v0.5.116 the gate is minified into
+Applied to the built server bundle. In v0.6.3 the gate is minified into
 `/app/.next/server/chunks/8895.js` as:
 
 ```js
-U=b===p&&!!f.xq[s]?.quirks?.reasoningAliasFields
+W=b===p&&!!f.xq[t]?.quirks?.reasoningAliasFields
 ```
+
+(v0.5.116 had `U=b===p&&!!f.xq[s]?.quirks?.reasoningAliasFields` in the same chunk.)
 
 Full script: [`patch/apply.mjs`](patch/apply.mjs).
 
@@ -184,7 +189,7 @@ docker logs 9router | grep cot-patch
 # [cot-patch] done: 1 patched, 0 already patched
 
 docker exec 9router md5sum /app/.next/server/chunks/8895.js
-# 0d292a15c4a3356ff2d2941048f39bc7   (stock v0.5.116: 2f02c3c8d1258bf00647fd0abc0ff279)
+# 00dac567850cc922b39b4e8a4d8bc4d3   (stock v0.6.3: 2ffb857eab3fbf598ce1194a1c72e803)
 ```
 
 Then check a stream for real: [`verify/verify-cot.sh`](verify/verify-cot.sh)
@@ -205,7 +210,7 @@ docker compose up -d --force-recreate 9router
 
 ---
 
-## Observed results (v0.5.116)
+## Observed results (v0.6.3)
 
 Streaming request to `amr-link/deepseek-v4.1-flash`, `max_tokens: 60`:
 
@@ -215,7 +220,7 @@ Streaming request to `amr-link/deepseek-v4.1-flash`, `max_tokens: 60`:
 | aliases still present | `reasoning`, `reasoning_details` | all three coexist |
 | non-stream response | `reasoning` + `reasoning_details` | unchanged |
 | non-reasoning model (`claude-haiku-5.5`) | no `reasoning_content` | still 0 — no false injection |
-| chunk md5 | `2f02c3c8…` | `0d292a15…` |
+| chunk md5 | `2ffb857e…` | `00dac567…` |
 | restart | — | `0 patched, 1 already patched`, md5 stable |
 | `GET /api/health` | 200 | 200 |
 
@@ -231,6 +236,30 @@ A patched delta:
 
 ---
 
+## Optional companions and host-specific extras
+
+`patch/apply.mjs` is the whole generic fix. Two additional boot scripts exist:
+
+- **`patch/apply-subq-reasoning.mjs`** — generic, optional. Strips non-standard
+  `rtN.N.` reasoning prefixes (as emitted by Subquadratic) from
+  `reasoning_content` / `reasoning` and drops reasoning-only wrappers that consist
+  solely of those placeholders. Patches chunk `9777.js`. `apply.mjs` auto-loads it
+  (`new URL("./apply-subq-reasoning.mjs", import.meta.url)`) only if it sits next
+  to it, so installing `apply.mjs` alone stays warning-free. `./install.sh install`
+  copies it when present. Override the search root with `SUBQ_PATCH_ROOT`.
+  Its anchors are still valid on v0.6.3 unchanged.
+- **`patch/extras/apply-odai.mjs`** — host-specific, **not** installed by
+  `install.sh`. Adds OpenDesign.ai (`odai`) custom-provider support: registry /
+  usage / models / test endpoints etc. (8 sub-patches across several chunks plus
+  the dashboard HTML route and the `[id]/models` API route). Only useful if you
+  have an `odai` OpenAI-compatible connection; invoke it from your entrypoint
+  after `apply.mjs` (`node /app/data/patch/apply-odai.mjs`). Retargeted for 0.6.3
+  (see comments in the file for the anchors); dry-run with `ODAI_PATCH_ROOT`.
+
+Neither companion is required for CoT lifting.
+
+---
+
 ## Caveats
 
 **`restart` does not revert it.** A patch is written into the container's writable
@@ -240,13 +269,17 @@ layer, which survives `docker compose restart`. Use `--force-recreate` to toggle
 chunk name or the minified gate wording, `apply.mjs` logs:
 
 ```
-[cot-patch] WARNING: gate not found. Expected md5 2f02c3c8... CoT lifting is OFF.
+[cot-patch] WARNING: gate not found. Expected md5 2ffb857e... CoT lifting is OFF.
 ```
 
 The router still boots; CoT silently stops. **After every image upgrade, check
 `docker logs 9router | grep cot-patch`.** To re-target, update `ORIG`/`PATCHED` in
-`apply.mjs` — the strings are stable across v0.5.116 and readable in the image's
-`/app/open-sse/utils/stream.js`.
+`apply.mjs` — the upstream gate is a single line in
+`open-sse/utils/stream.js`; only the minified identifiers (`U/s` in v0.5.116,
+`W/t` in v0.6.3) need to be re-read from the image's chunk 8895.js.
+
+**v0.6.3 ships a built-in `opendesign-go` provider.** Hosts that already had a
+custom `odai` connection keep working; nothing in this repo depends on it.
 
 **This is a client/transport fix, not a reasoning fix.** It makes existing thinking
 visible; it never invents reasoning for models that emit none (verified above with

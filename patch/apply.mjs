@@ -1,11 +1,15 @@
 import fs from "node:fs";
 import path from "node:path";
 
-const ROOT = "/app/.next/server";
-const ORIG = "U=b===p&&!!f.xq[s]?.quirks?.reasoningAliasFields";
+// CoT-lifting gate patch. Runs at container boot (before custom-server.js).
+// v0.6.3 shape: chunk 8895.js `function r(a={}){... W=b===p&&!!f.xq[t]?.quirks?.reasoningAliasFields ...}`
+//   t = provider (string|null), b = mode, p = "passthrough".
+// (v0.5.116 used the same gate with different minified names: U / s.)
+const ROOT = process.env.COT_PATCH_ROOT || "/app/.next/server";
+const ORIG = "W=b===p&&!!f.xq[t]?.quirks?.reasoningAliasFields";
 const PATCHED =
-  'U=b===p&&(!!f.xq[s]?.quirks?.reasoningAliasFields||"string"==typeof s&&s.startsWith("openai-compatible-"))';
-const KNOWN_MD5 = "2f02c3c8d1258bf00647fd0abc0ff279"; // v0.5.116 original
+  'W=b===p&&(!!f.xq[t]?.quirks?.reasoningAliasFields||"string"==typeof t&&t.startsWith("openai-compatible-"))';
+const KNOWN_MD5 = "2ffb857eab3fbf598ce1194a1c72e803"; // v0.6.3 original 8895.js
 
 const walk = (d, out = []) => {
   // One unreadable directory must not abort the whole sweep; skip it and keep
@@ -108,4 +112,14 @@ try {
   console.warn(
     `[cot-patch] progress before abort: ${patched} patched, ${already} already, ${ambiguous} ambiguous, ${failed} failed. CoT lifting may be OFF.`
   );
+}
+
+// Optional companion patch: strips non-standard "rtN.N." reasoning prefixes
+// (e.g. Subquadratic). Loaded only when it sits next to this script, so a
+// plain install of apply.mjs alone stays warning-free.
+try {
+  const subq = new URL("./apply-subq-reasoning.mjs", import.meta.url);
+  if (fs.existsSync(subq)) await import(subq.href);
+} catch (e) {
+  console.warn("[cot-patch] subq patch load failed:", e?.message || e);
 }

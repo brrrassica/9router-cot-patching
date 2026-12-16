@@ -8,6 +8,11 @@
 #      entrypoint below because the stock one runs chown + su-exec and needs
 #      CAP_CHOWN / CAP_SETGID, defeating cap_drop.
 #
+# The entrypoint below runs only the generic CoT patch. If you also copied the
+# optional companion (patch/apply-subq-reasoning.mjs, auto-loaded when present)
+# or a host-specific extra from patch/extras/, append it:
+#   node /app/data/patch/apply.mjs; node /app/data/patch/apply-odai.mjs; exec node custom-server.js
+#
 # If you only want the CoT patch, keep `image`, `volumes`, `env_file` and
 # `entrypoint`; everything under "Hardening" is optional.
 

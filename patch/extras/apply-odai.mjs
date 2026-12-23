@@ -129,13 +129,49 @@ const TEST_REPLACEMENT =
 // Filesystem helpers
 // ---------------------------------------------------------------------------
 function walk(dir, out = []) {
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+  // One unreadable directory must not abort the whole sweep; skip it and keep
+  // going so the per-file error handling below still sees the rest.
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch (e) {
+    console.warn(
+      `${TAG} WARNING: cannot read directory ${dir}: ${e && e.message ? e.message : e}`
+    );
+    return out;
+  }
+  for (const entry of entries) {
     const p = path.join(dir, entry.name);
     if (entry.isDirectory()) walk(p, out);
     else if (p.endsWith(".js") || p.endsWith(".html")) out.push(p);
   }
   return out;
 }
+
+const writeAtomic = (f, contents) => {
+  const tmp = `${f}.cotpatch-tmp`;
+  // The rename replaces the original inode, so carry its mode over explicitly
+  // instead of letting the temp file get the process-default 0666 & ~umask.
+  const mode = fs.statSync(f).mode & 0o7777;
+  // Clear a temp file left behind by a boot interrupted mid-write.
+  try {
+    fs.unlinkSync(tmp);
+  } catch {
+    // Nothing to clean up; any real problem surfaces in the write below.
+  }
+  try {
+    fs.writeFileSync(tmp, contents);
+    fs.chmodSync(tmp, mode);
+    fs.renameSync(tmp, f);
+  } catch (e) {
+    try {
+      fs.unlinkSync(tmp);
+    } catch {
+      // Keep the original write/rename error.
+    }
+    throw e;
+  }
+};
 
 const counts = {
   registry: 0,
@@ -146,6 +182,11 @@ const counts = {
   models: 0,
   test: 0,
 };
+let failed = 0;
+// Changes staged for the file currently being patched. Buckets are counted
+// and logged only after the atomic write actually succeeds, so a failed
+// write is never reported as a landed change.
+let pending = [];
 
 // Apply `replacement` for the single occurrence of `anchor`. Idempotent via
 // `marker`; bails out when the anchor is missing or ambiguous.
@@ -160,8 +201,7 @@ function patchOnce(src, anchor, replacement, marker, bucket, file) {
     console.warn(`${TAG} ${file}: ${n} occurrences of ${bucket} anchor, skipping`);
     return src;
   }
-  counts[bucket]++;
-  console.log(`${TAG} ${file}: ${bucket}`);
+  pending.push({ bucket, file });
   return src.replace(anchor, replacement);
 }
 
@@ -174,80 +214,106 @@ try {
     } catch {
       continue;
     }
-    const before = src;
+    // One unreadable or otherwise broken file must not abort the whole sweep;
+    // warn and move on so the rest of the files still get patched.
+    try {
+      const before = src;
 
-    if (file.endsWith(".html")) {
-      src = patchOnce(
-        src,
-        HTML_ANCHOR,
-        HTML_REPLACEMENT,
-        HTML_MARKER,
-        "html",
-        file
-      );
-    } else {
-      // Registry copies live in several server + client chunks.
-      src = patchOnce(
-        src,
-        REGISTRY_ANCHOR,
-        REGISTRY_REPLACEMENT,
-        REGISTRY_MARKER,
-        "registry",
-        file
-      );
-
-      // Usage handler map + connectionId in the dispatch object.
-      if (src.includes(USAGE_MAP_ANCHOR) || src.includes(USAGE_MAP_MARKER)) {
+      if (file.endsWith(".html")) {
         src = patchOnce(
           src,
-          USAGE_MAP_ANCHOR,
-          USAGE_MAP_REPLACEMENT,
-          USAGE_MAP_MARKER,
-          "usage",
+          HTML_ANCHOR,
+          HTML_REPLACEMENT,
+          HTML_MARKER,
+          "html",
           file
         );
-        if (!src.includes(DISPATCH_PATCHED) && src.includes(DISPATCH_ANCHOR)) {
-          src = src.replace(DISPATCH_ANCHOR, DISPATCH_PATCHED);
-          console.log(`${TAG} ${file}: dispatch connectionId`);
+      } else {
+        // Registry copies live in several server + client chunks.
+        src = patchOnce(
+          src,
+          REGISTRY_ANCHOR,
+          REGISTRY_REPLACEMENT,
+          REGISTRY_MARKER,
+          "registry",
+          file
+        );
+
+        // Usage handler map + connectionId in the dispatch object.
+        if (src.includes(USAGE_MAP_ANCHOR) || src.includes(USAGE_MAP_MARKER)) {
+          src = patchOnce(
+            src,
+            USAGE_MAP_ANCHOR,
+            USAGE_MAP_REPLACEMENT,
+            USAGE_MAP_MARKER,
+            "usage",
+            file
+          );
+          if (!src.includes(DISPATCH_PATCHED) && src.includes(DISPATCH_ANCHOR)) {
+            src = src.replace(DISPATCH_ANCHOR, DISPATCH_PATCHED);
+            pending.push({ label: "dispatch connectionId" });
+          }
+          if (!src.includes(USAGE_FN_MARKER) && src.includes(USAGE_FN_ANCHOR)) {
+            src = src.replace(USAGE_FN_ANCHOR, USAGE_FN + "\n" + USAGE_FN_ANCHOR);
+            pending.push({ label: "usage function" });
+          }
         }
-        if (!src.includes(USAGE_FN_MARKER) && src.includes(USAGE_FN_ANCHOR)) {
-          src = src.replace(USAGE_FN_ANCHOR, USAGE_FN + "\n" + USAGE_FN_ANCHOR);
-          console.log(`${TAG} ${file}: usage function`);
+
+        // Provider model listing.
+        if (src.includes(MODELS_ANCHOR) || src.includes(MODELS_MARKER)) {
+          src = patchOnce(
+            src,
+            MODELS_ANCHOR,
+            MODELS_REPLACEMENT,
+            MODELS_MARKER,
+            "models",
+            file
+          );
+        }
+
+        // Connection test.
+        if (src.includes(TEST_ANCHOR) || src.includes(TEST_MARKER)) {
+          src = patchOnce(
+            src,
+            TEST_ANCHOR,
+            TEST_REPLACEMENT,
+            TEST_MARKER,
+            "test",
+            file
+          );
         }
       }
 
-      // Provider model listing.
-      if (src.includes(MODELS_ANCHOR) || src.includes(MODELS_MARKER)) {
-        src = patchOnce(
-          src,
-          MODELS_ANCHOR,
-          MODELS_REPLACEMENT,
-          MODELS_MARKER,
-          "models",
-          file
-        );
+      if (src !== before) {
+        try {
+          writeAtomic(file, src);
+        } catch (e) {
+          pending = [];
+          failed++;
+          console.warn(`${TAG} ${file}: write failed: ${e.message}`);
+          continue;
+        }
+        // The write landed, so it is now safe to count and report the changes.
+        for (const p of pending) {
+          if (p.bucket) {
+            counts[p.bucket]++;
+            console.log(`${TAG} ${file}: ${p.bucket}`);
+          } else {
+            console.log(`${TAG} ${file}: ${p.label}`);
+          }
+        }
       }
-
-      // Connection test.
-      if (src.includes(TEST_ANCHOR) || src.includes(TEST_MARKER)) {
-        src = patchOnce(
-          src,
-          TEST_ANCHOR,
-          TEST_REPLACEMENT,
-          TEST_MARKER,
-          "test",
-          file
-        );
-      }
+      pending = [];
+    } catch (e) {
+      pending = [];
+      console.warn(`${TAG} ${file}: ${e && e.message ? e.message : e}`);
     }
+  }
 
-    if (src !== before) {
-      try {
-        fs.writeFileSync(file, src);
-      } catch (e) {
-        console.warn(`${TAG} ${file}: write failed: ${e.message}`);
-      }
-    }
+  if (failed > 0) {
+    console.warn(
+      `${TAG} WARNING: done with ${failed} failed file(s); their patches are NOT applied.`
+    );
   }
 
   const applied =
@@ -255,7 +321,7 @@ try {
   const already =
     (counts.registryAlready || 0) + (counts.usageAlready || 0);
 
-  if (applied === 0 && already === 0) {
+  if (applied === 0 && already === 0 && failed === 0) {
     console.warn(
       `${TAG} WARNING: no known anchors found. OpenDesign.ai provider is OFF (image may have changed).`
     );

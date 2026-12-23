@@ -11,7 +11,18 @@ const W_ORIG = String.raw`function g(a){if(!a||"object"!=typeof a||"string"==typ
 const W_V2 = String.raw`function g(a){if(!a||"object"!=typeof a)return a;let R=x=>typeof x=="string"&&/^rt\d+\.\d+\./.test(x);if(R(a.reasoning_content)||R(a.reasoning)){let{reasoning_content:_,reasoning:__,...r}=a;return r}if("string"==typeof a.reasoning_content&&a.reasoning_content)return a;let b=h(a);return b?{...a,reasoning_content:b}:a}`;
 
 const walk = (d, out = []) => {
-  for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+  // One unreadable directory must not abort the whole sweep; skip it and keep
+  // going so the per-file error handling below still sees the rest.
+  let entries;
+  try {
+    entries = fs.readdirSync(d, { withFileTypes: true });
+  } catch (e) {
+    console.warn(
+      `[subq-reasoning-patch] WARNING: cannot read directory ${d}: ${e && e.message ? e.message : e}`
+    );
+    return out;
+  }
+  for (const e of entries) {
     const p = path.join(d, e.name);
     if (e.isDirectory()) walk(p, out);
     else if (p.endsWith(".js")) out.push(p);
@@ -19,26 +30,70 @@ const walk = (d, out = []) => {
   return out;
 };
 
-let patched = 0, already = 0;
+const writeAtomic = (f, contents) => {
+  const tmp = `${f}.cotpatch-tmp`;
+  // The rename replaces the original inode, so carry its mode over explicitly
+  // instead of letting the temp file get the process-default 0666 & ~umask.
+  const mode = fs.statSync(f).mode & 0o7777;
+  // Clear a temp file left behind by a boot interrupted mid-write.
+  try {
+    fs.unlinkSync(tmp);
+  } catch {
+    // Nothing to clean up; any real problem surfaces in the write below.
+  }
+  try {
+    fs.writeFileSync(tmp, contents);
+    fs.chmodSync(tmp, mode);
+    fs.renameSync(tmp, f);
+  } catch (e) {
+    try {
+      fs.unlinkSync(tmp);
+    } catch {
+      // Keep the original write/rename error.
+    }
+    throw e;
+  }
+};
+
+let patched = 0, already = 0, failed = 0;
 try {
   for (const f of walk(ROOT)) {
-    let s = fs.readFileSync(f, "utf8");
-    let changed = false;
-    if (s.includes(H_V2)) { /* already */ }
-    else if (s.includes(H_V1)) { s = s.replace(H_V1, H_V2); changed = true; }
-    else if (s.includes(H_ORIG)) { s = s.replace(H_ORIG, H_V2); changed = true; }
+    // One unreadable or otherwise broken file must not abort the whole sweep;
+    // warn and move on so the rest of the files still get patched.
+    try {
+      let s = fs.readFileSync(f, "utf8");
+      let changed = false;
+      if (s.includes(H_V2)) { /* already */ }
+      else if (s.includes(H_V1)) { s = s.replace(H_V1, H_V2); changed = true; }
+      else if (s.includes(H_ORIG)) { s = s.replace(H_ORIG, H_V2); changed = true; }
 
-    if (s.includes(W_V2)) { /* already */ }
-    else if (s.includes(W_ORIG)) { s = s.replace(W_ORIG, W_V2); changed = true; }
+      if (s.includes(W_V2)) { /* already */ }
+      else if (s.includes(W_ORIG)) { s = s.replace(W_ORIG, W_V2); changed = true; }
 
-    if (changed) { fs.writeFileSync(f, s); console.log(`[subq-reasoning-patch] patched ${f}`); patched++; }
-    else if (s.includes(H_V2) && s.includes(W_V2)) { already++; }
+      if (changed) { writeAtomic(f, s); console.log(`[subq-reasoning-patch] patched ${f}`); patched++; }
+      else if (s.includes(H_V2) && s.includes(W_V2)) { already++; }
+    } catch (e) {
+      failed++;
+      console.warn(
+        `[subq-reasoning-patch] ERROR: ${f}: ${e && e.message ? e.message : e} ` +
+          `(progress: ${patched} patched, ${already} already, ${failed} failed)`
+      );
+    }
   }
   if (patched === 0 && already === 0) {
     console.warn("[subq-reasoning-patch] WARNING: target not found. Patch is OFF.");
+  } else if (failed > 0) {
+    console.warn(
+      `[subq-reasoning-patch] WARNING: done with ${failed} failed file(s): ${patched} patched, ${already} already patched. Prefix stripping may be OFF for failed files.`
+    );
   } else {
     console.log(`[subq-reasoning-patch] done: ${patched} patched, ${already} already patched`);
   }
 } catch (e) {
   console.warn(`[subq-reasoning-patch] ERROR: ${e && e.message ? e.message : e}`);
+  // Report whatever progress was made before the abort, so an operator can
+  // tell whether stripping is off rather than seeing a lone ERROR line.
+  console.warn(
+    `[subq-reasoning-patch] progress before abort: ${patched} patched, ${already} already, ${failed} failed. Prefix stripping may be OFF.`
+  );
 }

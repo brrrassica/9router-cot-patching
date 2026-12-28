@@ -183,16 +183,17 @@ const counts = {
   test: 0,
 };
 let failed = 0;
-// Changes staged for the file currently being patched. Buckets are counted
-// and logged only after the atomic write actually succeeds, so a failed
-// write is never reported as a landed change.
+// Changes staged for the file currently being patched. Buckets and
+// already-detections are counted only after the atomic write actually
+// succeeds (or the file needed no change), so a failed write never leaves a
+// landed change or a phantom already-counter behind.
 let pending = [];
 
 // Apply `replacement` for the single occurrence of `anchor`. Idempotent via
 // `marker`; bails out when the anchor is missing or ambiguous.
 function patchOnce(src, anchor, replacement, marker, bucket, file) {
   if (marker && src.includes(marker)) {
-    counts[bucket + "Already"] = (counts[bucket + "Already"] || 0) + 1;
+    pending.push({ bucket, already: true });
     return src;
   }
   const n = src.split(anchor).length - 1;
@@ -293,14 +294,17 @@ try {
           console.warn(`${TAG} ${file}: write failed: ${e.message}`);
           continue;
         }
-        // The write landed, so it is now safe to count and report the changes.
-        for (const p of pending) {
-          if (p.bucket) {
-            counts[p.bucket]++;
-            console.log(`${TAG} ${file}: ${p.bucket}`);
-          } else {
-            console.log(`${TAG} ${file}: ${p.label}`);
-          }
+      }
+      // The write landed (or the file needed no change), so it is now safe to
+      // count and report the staged results.
+      for (const p of pending) {
+        if (p.already) {
+          counts[p.bucket + "Already"] = (counts[p.bucket + "Already"] || 0) + 1;
+        } else if (p.bucket) {
+          counts[p.bucket]++;
+          console.log(`${TAG} ${file}: ${p.bucket}`);
+        } else {
+          console.log(`${TAG} ${file}: ${p.label}`);
         }
       }
       pending = [];
@@ -318,8 +322,16 @@ try {
 
   const applied =
     counts.registry + counts.html + counts.usage + counts.models + counts.test;
-  const already =
-    (counts.registryAlready || 0) + (counts.usageAlready || 0);
+  // patchOnce records already-detections in dynamic "<bucket>Already" keys;
+  // sum them all so already-patched html/models/test copies stay visible to
+  // the false-alarm guard below.
+  const already = Object.entries(counts)
+    .filter(([k]) => k.endsWith("Already"))
+    .reduce((sum, [, v]) => sum + v, 0);
+  const alreadyDetail = Object.entries(counts)
+    .filter(([k, v]) => k.endsWith("Already") && v > 0)
+    .map(([k, v]) => `${k.replace(/Already$/, "")}=${v}`)
+    .join(", ");
 
   if (applied === 0 && already === 0 && failed === 0) {
     console.warn(
@@ -327,7 +339,7 @@ try {
     );
   } else {
     console.log(
-      `${TAG} done: ${applied} changed (registry=${counts.registry}, html=${counts.html}, usage=${counts.usage}, models=${counts.models}, test=${counts.test}), already=${already}`
+      `${TAG} done: ${applied} changed (registry=${counts.registry}, html=${counts.html}, usage=${counts.usage}, models=${counts.models}, test=${counts.test}), already=${already}${alreadyDetail ? ` (${alreadyDetail})` : ""}`
     );
   }
 } catch (e) {

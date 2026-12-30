@@ -183,6 +183,10 @@ const counts = {
   test: 0,
 };
 let failed = 0;
+// Ambiguous anchors (a known anchor present more than once) are counted at
+// detection time, not staged in `pending`: the skip is real even when a later
+// write for the same file fails, and the count feeds the false-alarm guard.
+let ambiguous = 0;
 // Changes staged for the file currently being patched. Buckets and
 // already-detections are counted only after the atomic write actually
 // succeeds (or the file needed no change), so a failed write never leaves a
@@ -200,6 +204,7 @@ function patchOnce(src, anchor, replacement, marker, bucket, file) {
   if (n === 0) return src;
   if (n !== 1) {
     console.warn(`${TAG} ${file}: ${n} occurrences of ${bucket} anchor, skipping`);
+    ambiguous++;
     return src;
   }
   pending.push({ bucket, file });
@@ -208,7 +213,9 @@ function patchOnce(src, anchor, replacement, marker, bucket, file) {
 
 try {
   const files = walk(ROOT);
-  for (const file of files) {
+  // Labeled so an ambiguous dispatch/usage-function anchor can abandon the
+  // whole file (nothing written, nothing counted) from inside the patch block.
+  fileLoop: for (const file of files) {
     let src;
     try {
       src = fs.readFileSync(file, "utf8");
@@ -250,13 +257,47 @@ try {
             "usage",
             file
           );
-          if (!src.includes(DISPATCH_PATCHED) && src.includes(DISPATCH_ANCHOR)) {
-            src = src.replace(DISPATCH_ANCHOR, DISPATCH_PATCHED);
-            pending.push({ label: "dispatch connectionId" });
+          // The dispatch and usage-function edits replace string anchors after
+          // only a presence check, and String.replace rewrites just the first
+          // occurrence: count the anchor first (as patchOnce does) so chunk
+          // drift that duplicates it cannot yield a silently half-patched
+          // file. On ambiguity the whole file is abandoned unwritten (as
+          // apply-subq-reasoning.mjs does), discarding anything staged above;
+          // successes and already-patched state are counted via the "usage"
+          // bucket so the summary matches what was actually written.
+          if (src.includes(DISPATCH_PATCHED)) {
+            pending.push({ bucket: "usage", already: true });
+          } else {
+            const n = src.split(DISPATCH_ANCHOR).length - 1;
+            if (n > 1) {
+              console.warn(
+                `${TAG} ${file}: ${n} occurrences of dispatch anchor, skipping (ambiguous)`
+              );
+              ambiguous++;
+              pending = [];
+              continue fileLoop;
+            }
+            if (n === 1) {
+              src = src.replace(DISPATCH_ANCHOR, DISPATCH_PATCHED);
+              pending.push({ bucket: "usage", label: "dispatch connectionId", file });
+            }
           }
-          if (!src.includes(USAGE_FN_MARKER) && src.includes(USAGE_FN_ANCHOR)) {
-            src = src.replace(USAGE_FN_ANCHOR, USAGE_FN + "\n" + USAGE_FN_ANCHOR);
-            pending.push({ label: "usage function" });
+          if (src.includes(USAGE_FN_MARKER)) {
+            pending.push({ bucket: "usage", already: true });
+          } else {
+            const n = src.split(USAGE_FN_ANCHOR).length - 1;
+            if (n > 1) {
+              console.warn(
+                `${TAG} ${file}: ${n} occurrences of usage-function anchor, skipping (ambiguous)`
+              );
+              ambiguous++;
+              pending = [];
+              continue fileLoop;
+            }
+            if (n === 1) {
+              src = src.replace(USAGE_FN_ANCHOR, USAGE_FN + "\n" + USAGE_FN_ANCHOR);
+              pending.push({ bucket: "usage", label: "usage function", file });
+            }
           }
         }
 
@@ -302,9 +343,7 @@ try {
           counts[p.bucket + "Already"] = (counts[p.bucket + "Already"] || 0) + 1;
         } else if (p.bucket) {
           counts[p.bucket]++;
-          console.log(`${TAG} ${file}: ${p.bucket}`);
-        } else {
-          console.log(`${TAG} ${file}: ${p.label}`);
+          console.log(`${TAG} ${file}: ${p.label || p.bucket}`);
         }
       }
       pending = [];
@@ -333,13 +372,15 @@ try {
     .map(([k, v]) => `${k.replace(/Already$/, "")}=${v}`)
     .join(", ");
 
-  if (applied === 0 && already === 0 && failed === 0) {
+  // An ambiguous skip still saw a known anchor, so the false-alarm "nothing
+  // found" verdict must stay off while ambiguous > 0.
+  if (applied === 0 && already === 0 && failed === 0 && ambiguous === 0) {
     console.warn(
       `${TAG} WARNING: no known anchors found. OpenDesign.ai provider is OFF (image may have changed).`
     );
   } else {
     console.log(
-      `${TAG} done: ${applied} changed (registry=${counts.registry}, html=${counts.html}, usage=${counts.usage}, models=${counts.models}, test=${counts.test}), already=${already}${alreadyDetail ? ` (${alreadyDetail})` : ""}`
+      `${TAG} done: ${applied} changed (registry=${counts.registry}, html=${counts.html}, usage=${counts.usage}, models=${counts.models}, test=${counts.test}), already=${already}${alreadyDetail ? ` (${alreadyDetail})` : ""}, ambiguous=${ambiguous}`
     );
   }
 } catch (e) {

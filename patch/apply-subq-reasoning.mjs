@@ -54,7 +54,7 @@ const writeAtomic = (f, contents) => {
   }
 };
 
-let patched = 0, already = 0, ambiguous = 0, failed = 0;
+let patched = 0, already = 0, ambiguous = 0, partial = 0, failed = 0;
 try {
   for (const f of walk(ROOT)) {
     // One unreadable or otherwise broken file must not abort the whole sweep;
@@ -93,11 +93,20 @@ try {
 
       if (changed) { writeAtomic(f, s); console.log(`[subq-reasoning-patch] patched ${f}`); patched++; }
       else if (s.includes(H_V2) && s.includes(W_V2)) { already++; }
+      else if (s.includes(H_V2) || s.includes(W_V2)) {
+        // One gate is already in V2 form but the other is neither V2 nor
+        // ORIG: the patch is at least partially present, so count it instead
+        // of letting the run fall through to a false "target not found".
+        partial++;
+        console.warn(
+          `[subq-reasoning-patch] ${f}: partially recognized (one gate already V2, the other anchor not found). Prefix stripping may be OFF for this file.`
+        );
+      }
     } catch (e) {
       failed++;
       console.warn(
         `[subq-reasoning-patch] ERROR: ${f}: ${e && e.message ? e.message : e} ` +
-          `(progress: ${patched} patched, ${already} already, ${ambiguous} ambiguous, ${failed} failed)`
+          `(progress: ${patched} patched, ${already} already${partial ? `, ${partial} partial` : ""}, ${ambiguous} ambiguous, ${failed} failed)`
       );
     }
   }
@@ -106,23 +115,23 @@ try {
   // real reason the patch is off.
   if (failed > 0) {
     console.warn(
-      `[subq-reasoning-patch] WARNING: done with ${failed} failed file(s): ${patched} patched, ${already} already patched, ${ambiguous} ambiguous (skipped). Prefix stripping may be OFF for failed files.`
+      `[subq-reasoning-patch] WARNING: done with ${failed} failed file(s): ${patched} patched, ${already} already patched${partial ? `, ${partial} partial` : ""}, ${ambiguous} ambiguous (skipped). Prefix stripping may be OFF for failed files.`
     );
-  } else if (patched === 0 && already === 0 && ambiguous === 0) {
+  } else if (patched === 0 && already === 0 && ambiguous === 0 && partial === 0) {
     // Fail-open: image upgraded and the gate changed. Router still boots.
     console.warn("[subq-reasoning-patch] WARNING: target not found. Patch is OFF.");
   } else if (ambiguous > 0) {
     console.warn(
-      `[subq-reasoning-patch] WARNING: done: ${patched} patched, ${already} already patched, ${ambiguous} ambiguous (skipped). Prefix stripping may be OFF for skipped files.`
+      `[subq-reasoning-patch] WARNING: done: ${patched} patched, ${already} already patched${partial ? `, ${partial} partial` : ""}, ${ambiguous} ambiguous (skipped). Prefix stripping may be OFF for skipped files.`
     );
   } else {
-    console.log(`[subq-reasoning-patch] done: ${patched} patched, ${already} already patched`);
+    console.log(`[subq-reasoning-patch] done: ${patched} patched, ${already} already patched${partial ? `, ${partial} partial` : ""}`);
   }
 } catch (e) {
   console.warn(`[subq-reasoning-patch] ERROR: ${e && e.message ? e.message : e}`);
   // Report whatever progress was made before the abort, so an operator can
   // tell whether stripping is off rather than seeing a lone ERROR line.
   console.warn(
-    `[subq-reasoning-patch] progress before abort: ${patched} patched, ${already} already, ${ambiguous} ambiguous, ${failed} failed. Prefix stripping may be OFF.`
+    `[subq-reasoning-patch] progress before abort: ${patched} patched, ${already} already${partial ? `, ${partial} partial` : ""}, ${ambiguous} ambiguous, ${failed} failed. Prefix stripping may be OFF.`
   );
 }
